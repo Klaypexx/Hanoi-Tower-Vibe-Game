@@ -36,14 +36,32 @@ public class GameManager : MonoBehaviour
 
     // UI элементы
     private Canvas _canvas;
-    private Text _levelText;
+    private GameObject _mainMenuPanel;
+    private GameObject _rulesPanel;
+    private GameObject _levelSelectPanel;
+    private GameObject _gamePanel;
+    private GameObject _winPanel;
+    
+    // Элементы GamePanel
     private Text _timerText;
     private Text _movesText;
-    private Text _messageText;
-    private Button _restartBtn;
-    private Button _nextBtn;
+    
+    // Элементы WinPanel
+    private Text _winMessageText;
+    private Text _winTimeText;
+    private Button _winNextBtn;
 
     // Состояние игры
+    public enum GameState
+    {
+        Menu,
+        Rules,
+        LevelSelect,
+        Game,
+        Win
+    }
+    private GameState _currentState;
+
     private LevelConfig[] _levels;
     private int _currentLevel;
     private float _timeLeft;
@@ -63,7 +81,7 @@ public class GameManager : MonoBehaviour
         InitializeLevels();
         CreateBoard();
         CreateUI();
-        StartLevel(0);
+        ShowMenu();
     }
 
     private void Update()
@@ -87,6 +105,8 @@ public class GameManager : MonoBehaviour
 
     private void HandleDragging()
     {
+        if (_currentState != GameState.Game) return;
+
         var mouse = Mouse.current;
         if (mouse == null || _camera == null) return;
 
@@ -127,8 +147,6 @@ public class GameManager : MonoBehaviour
     private Piece FindPieceAtPosition(Vector3 worldPos)
     {
         // Сначала проверяем только верхние фишки каждой колонки (только их можно взять)
-        // Это более эффективно и избегает проблем с перекрытием коллайдеров
-        // Используем bounds вместо OverlapPoint для правильной работы с масштабированными коллайдерами
         Piece bestMatch = null;
         float highestY = float.MinValue;
         
@@ -139,11 +157,9 @@ public class GameManager : MonoBehaviour
                 Piece topPiece = col.Pieces.Peek();
                 if (topPiece != null && topPiece.Collider != null)
                 {
-                    // Проверяем через bounds, который учитывает масштабирование
                     Bounds bounds = topPiece.Collider.bounds;
                     if (bounds.Contains(worldPos))
                     {
-                        // Если несколько фишек содержат точку, выбираем самую верхнюю (по Y)
                         if (topPiece.transform.position.y > highestY)
                         {
                             highestY = topPiece.transform.position.y;
@@ -157,21 +173,6 @@ public class GameManager : MonoBehaviour
         if (bestMatch != null)
             return bestMatch;
         
-        // Если не нашли среди верхних, проверяем все остальные (на случай бага)
-        var sortedPieces = new List<Piece>(_allPieces);
-        sortedPieces.Sort((a, b) => b.transform.position.y.CompareTo(a.transform.position.y));
-        
-        foreach (var piece in sortedPieces)
-        {
-            if (piece != null && piece.Collider != null)
-            {
-                Bounds bounds = piece.Collider.bounds;
-                if (bounds.Contains(worldPos))
-                {
-                    return piece;
-                }
-            }
-        }
         return null;
     }
 
@@ -181,7 +182,7 @@ public class GameManager : MonoBehaviour
         {
             _camera.orthographic = true;
             _camera.orthographicSize = 6f;
-            _camera.backgroundColor = new Color(0.12f, 0.14f, 0.18f);
+            _camera.backgroundColor = Color.white;
             _camera.transform.position = new Vector3(0, 0, -10);
         }
     }
@@ -207,7 +208,6 @@ public class GameManager : MonoBehaviour
 
     private void CreateBoard()
     {
-        // Очистка старых колонок
         foreach (var col in _columns)
         {
             if (col.GameObject != null)
@@ -215,46 +215,82 @@ public class GameManager : MonoBehaviour
         }
         _columns.Clear();
 
-        // Создание колонок
         float totalWidth = (columnsCount - 1) * columnSpacing;
         float startX = -totalWidth / 2f;
+        
+        float vesselWidth = 3.5f;
+        float vesselHeight = 5.5f;
+        float borderThickness = 0.15f;
 
         for (int i = 0; i < columnsCount; i++)
         {
             float x = startX + i * columnSpacing;
             
-            // Основание колонки
-            var baseGo = new GameObject($"ColumnBase_{i}");
-            baseGo.transform.position = new Vector3(x, baseY - 0.3f, 0);
-            baseGo.transform.SetParent(transform);
+            var vesselGo = new GameObject($"Vessel_{i}");
+            vesselGo.transform.position = new Vector3(x, baseY - borderThickness, 0);
+            vesselGo.transform.SetParent(transform);
 
-            var baseRenderer = baseGo.AddComponent<SpriteRenderer>();
-            baseRenderer.sprite = CreateSprite(3f, 0.3f);
-            baseRenderer.color = new Color(0.25f, 0.28f, 0.32f);
-            baseRenderer.sortingOrder = 0;
+            var vesselRenderer = vesselGo.AddComponent<SpriteRenderer>();
+            vesselRenderer.sprite = CreateVesselSprite(vesselWidth, vesselHeight, borderThickness);
+            vesselRenderer.sortingOrder = 20;
 
-            // Стержень
-            var rodGo = new GameObject($"ColumnRod_{i}");
-            rodGo.transform.position = new Vector3(x, baseY + 2f, 0);
-            rodGo.transform.SetParent(transform);
-
-            var rodRenderer = rodGo.AddComponent<SpriteRenderer>();
-            rodRenderer.sprite = CreateSprite(0.15f, 4.5f);
-            rodRenderer.color = new Color(0.35f, 0.38f, 0.42f);
-            rodRenderer.sortingOrder = 0;
+            var zoneGo = new GameObject($"DropZone_{i}");
+            zoneGo.transform.position = new Vector3(x, baseY + 2f, 0);
+            zoneGo.transform.SetParent(transform);
+            
+            var zoneCollider = zoneGo.AddComponent<BoxCollider2D>();
+            zoneCollider.size = new Vector2(3.5f, 5f);
+            zoneCollider.isTrigger = true;
 
             _columns.Add(new Column
             {
-                GameObject = baseGo,
+                GameObject = vesselGo,
                 X = x,
                 Pieces = new Stack<Piece>()
             });
         }
     }
 
+    private Sprite CreateVesselSprite(float width, float height, float borderThickness)
+    {
+        int texHeight = 256;
+        int texWidth = Mathf.RoundToInt(texHeight * (width / height));
+        
+        var tex = new Texture2D(texWidth, texHeight);
+        var pixels = new Color[texWidth * texHeight];
+        
+        int borderPxY = Mathf.RoundToInt(texHeight * (borderThickness / height));
+        int borderPxX = Mathf.RoundToInt(texWidth * (borderThickness / width));
+        
+        if (borderPxY < 1) borderPxY = 1;
+        if (borderPxX < 1) borderPxX = 1;
+
+        Color borderColor = new Color(0.6f, 0.6f, 0.7f, 1f); 
+        Color glassColor = new Color(0.9f, 0.95f, 1f, 0.2f); 
+
+        for (int y = 0; y < texHeight; y++)
+        {
+            for (int x = 0; x < texWidth; x++)
+            {
+                bool isBorder = false;
+                if (y < borderPxY) isBorder = true;
+                else if (x < borderPxX) isBorder = true;
+                else if (x >= texWidth - borderPxX) isBorder = true;
+                
+                pixels[y * texWidth + x] = isBorder ? borderColor : glassColor;
+            }
+        }
+        
+        tex.SetPixels(pixels);
+        tex.Apply();
+        tex.filterMode = FilterMode.Bilinear;
+        
+        float ppu = texHeight / height;
+        return Sprite.Create(tex, new Rect(0, 0, texWidth, texHeight), new Vector2(0.5f, 0f), ppu);
+    }
+
     private void CreateUI()
     {
-        // Canvas
         var canvasGo = new GameObject("GameCanvas");
         _canvas = canvasGo.AddComponent<Canvas>();
         _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
@@ -262,117 +298,457 @@ public class GameManager : MonoBehaviour
 
         var scaler = canvasGo.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.referenceResolution = new Vector2(1080, 1920);
+        scaler.matchWidthOrHeight = 0.5f; // Баланс между шириной и высотой
 
         canvasGo.AddComponent<GraphicRaycaster>();
 
-        // Верхняя панель
-        var topPanel = CreatePanel("TopPanel", _canvas.transform, 
-            new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), 
-            new Vector2(0, -20), new Vector2(800, 60));
-
-        // Тексты в верхней панели
-        _levelText = CreateLabel(topPanel.transform, "LevelText", 
-            new Vector2(0, 0.5f), new Vector2(20, 0), "Уровень: 1", 24, TextAnchor.MiddleLeft);
+        // 1. Main Menu Panel
+        _mainMenuPanel = CreatePanel("MainMenuPanel", _canvas.transform);
         
-        _timerText = CreateLabel(topPanel.transform, "TimerText", 
-            new Vector2(0.5f, 0.5f), new Vector2(0, 0), "Время: 60", 24, TextAnchor.MiddleCenter);
+        // Заголовок (вверху)
+        var titleText = CreateText(_mainMenuPanel.transform, "Title", "HANOI TOWER", 72, new Vector2(0, 0), new Color(0.2f, 0.2f, 0.2f));
+        titleText.fontStyle = FontStyle.Bold;
+        var titleTextRect = titleText.rectTransform;
+        titleTextRect.anchorMin = new Vector2(0.5f, 1f);
+        titleTextRect.anchorMax = new Vector2(0.5f, 1f);
+        titleTextRect.pivot = new Vector2(0.5f, 1f);
+        titleTextRect.anchoredPosition = new Vector2(0, -150);
         
-        _movesText = CreateLabel(topPanel.transform, "MovesText", 
-            new Vector2(1f, 0.5f), new Vector2(-20, 0), "Ходы: 0", 24, TextAnchor.MiddleRight);
+        // Подзаголовок
+        var subtitleText = CreateText(_mainMenuPanel.transform, "Subtitle", "Classic Puzzle Game", 32, new Vector2(0, 0), new Color(0.5f, 0.5f, 0.5f));
+        var subtitleRect = subtitleText.rectTransform;
+        subtitleRect.anchorMin = new Vector2(0.5f, 1f);
+        subtitleRect.anchorMax = new Vector2(0.5f, 1f);
+        subtitleRect.pivot = new Vector2(0.5f, 1f);
+        subtitleRect.anchoredPosition = new Vector2(0, -230);
+        
+        // Кнопка Play (по центру)
+        var playBtn = CreateButton(_mainMenuPanel.transform, "PlayBtn", "PLAY", new Vector2(0, 100), 
+            new Color(0.2f, 0.7f, 0.3f), Color.white, new Vector2(320, 80));
+        var playBtnRect = playBtn.GetComponent<RectTransform>();
+        playBtnRect.anchorMin = new Vector2(0.5f, 0.5f);
+        playBtnRect.anchorMax = new Vector2(0.5f, 0.5f);
+        playBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        playBtnRect.anchoredPosition = new Vector2(0, 150);
+        playBtn.onClick.AddListener(ShowLevelSelect);
+        
+        // Кнопка Manual
+        var manualBtn = CreateButton(_mainMenuPanel.transform, "ManualBtn", "MANUAL", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(320, 80));
+        var manualBtnRect = manualBtn.GetComponent<RectTransform>();
+        manualBtnRect.anchorMin = new Vector2(0.5f, 0.5f);
+        manualBtnRect.anchorMax = new Vector2(0.5f, 0.5f);
+        manualBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        manualBtnRect.anchoredPosition = new Vector2(0, 50);
+        manualBtn.onClick.AddListener(ShowRules);
+        
+        // Кнопка Exit (внизу)
+        var exitBtn = CreateButton(_mainMenuPanel.transform, "ExitBtn", "EXIT", new Vector2(0, -100), 
+            new Color(0.9f, 0.3f, 0.3f), Color.white, new Vector2(320, 80));
+        var exitBtnRect = exitBtn.GetComponent<RectTransform>();
+        exitBtnRect.anchorMin = new Vector2(0.5f, 0.5f);
+        exitBtnRect.anchorMax = new Vector2(0.5f, 0.5f);
+        exitBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        exitBtnRect.anchoredPosition = new Vector2(0, -50);
+        exitBtn.onClick.AddListener(() => Application.Quit());
+        
+        // 2. Rules Panel
+        _rulesPanel = CreatePanel("RulesPanel", _canvas.transform, true);
+        
+        // Заголовок (вверху)
+        var rulesTitle = CreateText(_rulesPanel.transform, "RulesTitle", "КАК ИГРАТЬ", 56, new Vector2(0, 0), new Color(0.2f, 0.2f, 0.2f));
+        rulesTitle.fontStyle = FontStyle.Bold;
+        var titleRect = rulesTitle.rectTransform;
+        titleRect.anchorMin = new Vector2(0.5f, 1f);
+        titleRect.anchorMax = new Vector2(0.5f, 1f);
+        titleRect.pivot = new Vector2(0.5f, 1f);
+        titleRect.anchoredPosition = new Vector2(0, -40);
+        
+        // Текст правил на русском (по центру, между заголовком и кнопками)
+        string rulesText = "ЦЕЛЬ\n\nПереместите все диски с левого\nстержня на правый стержень.\n\n" +
+                          "ПРАВИЛА\n\n" +
+                          "1. За один раз можно переместить\n   только один диск.\n\n" +
+                          "2. Каждый ход состоит в том, чтобы\nвзять верхний диск с одной стопки\nи положить его поверх\nдругой стопки.\n\n" +
+                          "3. Больший диск нельзя класть\nна меньший диск.\n\n";
+        
+        var rulesContent = CreateText(_rulesPanel.transform, "RulesContent", rulesText, 36, new Vector2(0, 0), new Color(0.2f, 0.2f, 0.2f), TextAnchor.MiddleCenter);
+        var contentRect = rulesContent.rectTransform;
+        contentRect.anchorMin = new Vector2(0.5f, 0.5f);
+        contentRect.anchorMax = new Vector2(0.5f, 0.5f);
+        contentRect.pivot = new Vector2(0.5f, 0.5f);
+        contentRect.anchoredPosition = new Vector2(0, 20);
+        contentRect.sizeDelta = new Vector2(900, 900);
+        rulesContent.horizontalOverflow = HorizontalWrapMode.Wrap;
+        rulesContent.verticalOverflow = VerticalWrapMode.Overflow;
+        
+        // Кнопка Вернуться в меню (внизу)
+        var rulesBackBtn = CreateButton(_rulesPanel.transform, "RulesBackBtn", "ВЕРНУТЬСЯ В МЕНЮ", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(400, 90));
+        var backBtnRect = rulesBackBtn.GetComponent<RectTransform>();
+        backBtnRect.anchorMin = new Vector2(0.5f, 0f);
+        backBtnRect.anchorMax = new Vector2(0.5f, 0f);
+        backBtnRect.pivot = new Vector2(0.5f, 0f);
+        backBtnRect.anchoredPosition = new Vector2(0, 50);
+        rulesBackBtn.onClick.AddListener(ShowMenu);
+        
+        // Кнопка Играть (выше кнопки возврата)
+        var rulesPlayBtn = CreateButton(_rulesPanel.transform, "RulesPlayBtn", "ИГРАТЬ", new Vector2(0, 0), 
+            new Color(0.2f, 0.7f, 0.3f), Color.white, new Vector2(400, 90));
+        var rulesPlayBtnRect = rulesPlayBtn.GetComponent<RectTransform>();
+        rulesPlayBtnRect.anchorMin = new Vector2(0.5f, 0f);
+        rulesPlayBtnRect.anchorMax = new Vector2(0.5f, 0f);
+        rulesPlayBtnRect.pivot = new Vector2(0.5f, 0f);
+        rulesPlayBtnRect.anchoredPosition = new Vector2(0, 160);
+        rulesPlayBtn.onClick.AddListener(ShowLevelSelect);
 
-        // Центральное сообщение
-        _messageText = CreateLabel(_canvas.transform, "MessageText",
-            new Vector2(0.5f, 0.5f), new Vector2(0, 100), "", 48, TextAnchor.MiddleCenter);
-        _messageText.color = Color.yellow;
+        // 3. Level Select Panel
+        _levelSelectPanel = CreatePanel("LevelSelectPanel", _canvas.transform);
+        
+        // Заголовок (вверху)
+        var levelTitleBg = CreateImage(_levelSelectPanel.transform, "TitleBg", new Vector2(600, 100), new Vector2(0, 0), new Color(0.2f, 0.7f, 0.3f));
+        var titleBgRect = levelTitleBg.rectTransform;
+        titleBgRect.anchorMin = new Vector2(0.5f, 1f);
+        titleBgRect.anchorMax = new Vector2(0.5f, 1f);
+        titleBgRect.pivot = new Vector2(0.5f, 1f);
+        titleBgRect.anchoredPosition = new Vector2(0, -40);
+        
+        var levelTitle = CreateText(levelTitleBg.transform, "LevelTitle", "SELECT LEVEL", 44, Vector2.zero, Color.white);
+        levelTitle.fontStyle = FontStyle.Bold;
+        
+        // Сетка уровней (по центру)
+        var gridGo = new GameObject("LevelGrid");
+        gridGo.transform.SetParent(_levelSelectPanel.transform, false);
+        var gridRect = gridGo.AddComponent<RectTransform>();
+        gridRect.anchorMin = new Vector2(0.5f, 0.5f);
+        gridRect.anchorMax = new Vector2(0.5f, 0.5f);
+        gridRect.pivot = new Vector2(0.5f, 0.5f);
+        gridRect.anchoredPosition = new Vector2(0, 50);
+        gridRect.sizeDelta = new Vector2(900, 700);
+        var grid = gridGo.AddComponent<GridLayoutGroup>();
+        grid.cellSize = new Vector2(180, 180);
+        grid.spacing = new Vector2(30, 30);
+        grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+        grid.constraintCount = 3;
+        grid.childAlignment = TextAnchor.MiddleCenter;
 
+        for (int i = 0; i < _levels.Length; i++)
+        {
+            int levelIdx = i;
+            bool isUnlocked = (i == 0 || i <= GetMaxOpenLevel());
+            
+            var lvlBtn = CreateButton(gridGo.transform, $"Level{i}", (i + 1).ToString(), Vector2.zero, 
+                isUnlocked ? new Color(0.2f, 0.7f, 0.3f) : new Color(0.7f, 0.7f, 0.7f), 
+                Color.white, new Vector2(180, 180));
+            
+            // Настройка текста внутри кнопки уровня
+            var btnText = lvlBtn.GetComponentInChildren<Text>();
+            if (btnText != null)
+            {
+                btnText.fontSize = 48;
+                btnText.fontStyle = FontStyle.Bold;
+            }
+            
+            if (isUnlocked)
+            {
+                lvlBtn.onClick.AddListener(() => StartLevel(levelIdx));
+            }
+            else
+            {
+                lvlBtn.interactable = false;
+            }
+        }
+
+        // Кнопка Back (внизу)
+        var levelSelectBackBtn = CreateButton(_levelSelectPanel.transform, "BackBtn", "BACK TO MENU", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(320, 80));
+        var levelSelectBackBtnRect = levelSelectBackBtn.GetComponent<RectTransform>();
+        levelSelectBackBtnRect.anchorMin = new Vector2(0.5f, 0f);
+        levelSelectBackBtnRect.anchorMax = new Vector2(0.5f, 0f);
+        levelSelectBackBtnRect.pivot = new Vector2(0.5f, 0f);
+        levelSelectBackBtnRect.anchoredPosition = new Vector2(0, 50);
+        levelSelectBackBtn.onClick.AddListener(ShowMenu);
+
+        // 4. Game Panel (HUD)
+        _gamePanel = CreatePanel("GamePanel", _canvas.transform);
+        
+        // HUD контейнер вверху
+        var hudContainer = new GameObject("HUDContainer");
+        hudContainer.transform.SetParent(_gamePanel.transform, false);
+        var hudRect = hudContainer.AddComponent<RectTransform>();
+        hudRect.anchorMin = new Vector2(0f, 1f);
+        hudRect.anchorMax = new Vector2(1f, 1f);
+        hudRect.pivot = new Vector2(0.5f, 1f);
+        hudRect.anchoredPosition = new Vector2(0, -30);
+        hudRect.sizeDelta = new Vector2(0, 120);
+        
+        // Таймер слева
+        _timerText = CreateText(hudContainer.transform, "TimerText", "Time: 00:00", 40, new Vector2(0, 0), new Color(0.2f, 0.2f, 0.2f), TextAnchor.MiddleLeft);
+        var timerRect = _timerText.rectTransform;
+        timerRect.anchorMin = new Vector2(0f, 0.5f);
+        timerRect.anchorMax = new Vector2(0f, 0.5f);
+        timerRect.pivot = new Vector2(0f, 0.5f);
+        timerRect.anchoredPosition = new Vector2(40, 0);
+        timerRect.sizeDelta = new Vector2(400, 60);
+        _timerText.fontStyle = FontStyle.Bold;
+        
+        // Счетчик ходов справа
+        _movesText = CreateText(hudContainer.transform, "MovesText", "Moves: 0", 40, new Vector2(0, 0), new Color(0.2f, 0.2f, 0.2f), TextAnchor.MiddleRight);
+        var movesRect = _movesText.rectTransform;
+        movesRect.anchorMin = new Vector2(1f, 0.5f);
+        movesRect.anchorMax = new Vector2(1f, 0.5f);
+        movesRect.pivot = new Vector2(1f, 0.5f);
+        movesRect.anchoredPosition = new Vector2(-40, 0);
+        movesRect.sizeDelta = new Vector2(400, 60);
+        _movesText.fontStyle = FontStyle.Bold;
+        
         // Кнопки внизу
-        _restartBtn = CreateButton(_canvas.transform, "RestartBtn",
-            new Vector2(0.5f, 0), new Vector2(-100, 50), new Vector2(160, 50), "Рестарт");
-        _restartBtn.onClick.AddListener(RestartLevel);
+        var gameMenuBtn = CreateButton(_gamePanel.transform, "GameMenuBtn", "MENU", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(250, 70));
+        var gameMenuBtnRect = gameMenuBtn.GetComponent<RectTransform>();
+        gameMenuBtnRect.anchorMin = new Vector2(0.5f, 0f);
+        gameMenuBtnRect.anchorMax = new Vector2(0.5f, 0f);
+        gameMenuBtnRect.pivot = new Vector2(0.5f, 0f);
+        gameMenuBtnRect.anchoredPosition = new Vector2(-150, 50);
+        gameMenuBtn.onClick.AddListener(ShowLevelSelect);
+        
+        var gameRestartBtn = CreateButton(_gamePanel.transform, "GameRestartBtn", "RESTART", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(250, 70));
+        var gameRestartBtnRect = gameRestartBtn.GetComponent<RectTransform>();
+        gameRestartBtnRect.anchorMin = new Vector2(0.5f, 0f);
+        gameRestartBtnRect.anchorMax = new Vector2(0.5f, 0f);
+        gameRestartBtnRect.pivot = new Vector2(0.5f, 0f);
+        gameRestartBtnRect.anchoredPosition = new Vector2(150, 50);
+        gameRestartBtn.onClick.AddListener(RestartLevel);
 
-        _nextBtn = CreateButton(_canvas.transform, "NextBtn",
-            new Vector2(0.5f, 0), new Vector2(100, 50), new Vector2(160, 50), "Далее");
-        _nextBtn.onClick.AddListener(NextLevel);
-        _nextBtn.interactable = false;
+        // 5. Win Panel
+        _winPanel = CreatePanel("WinPanel", _canvas.transform);
+        
+        // Заголовок победы (вверху)
+        var winTitleBg = CreateImage(_winPanel.transform, "WinTitleBg", new Vector2(700, 140), new Vector2(0, 0), new Color(0.2f, 0.7f, 0.3f));
+        var winTitleBgRect = winTitleBg.rectTransform;
+        winTitleBgRect.anchorMin = new Vector2(0.5f, 1f);
+        winTitleBgRect.anchorMax = new Vector2(0.5f, 1f);
+        winTitleBgRect.pivot = new Vector2(0.5f, 1f);
+        winTitleBgRect.anchoredPosition = new Vector2(0, -100);
+        
+        _winMessageText = CreateText(winTitleBg.transform, "WinTitle", "LEVEL COMPLETE!", 52, Vector2.zero, Color.white);
+        _winMessageText.fontStyle = FontStyle.Bold;
+        
+        // Время прохождения (под заголовком)
+        _winTimeText = CreateText(_winPanel.transform, "WinTime", "Time: 0 sec", 38, new Vector2(0, 0), new Color(0.3f, 0.3f, 0.3f));
+        var winTimeRect = _winTimeText.rectTransform;
+        winTimeRect.anchorMin = new Vector2(0.5f, 0.5f);
+        winTimeRect.anchorMax = new Vector2(0.5f, 0.5f);
+        winTimeRect.pivot = new Vector2(0.5f, 0.5f);
+        winTimeRect.anchoredPosition = new Vector2(0, 100);
+        _winTimeText.fontStyle = FontStyle.Normal;
+        
+        // Кнопка Next Level (по центру, ниже времени)
+        _winNextBtn = CreateButton(_winPanel.transform, "NextLevelBtn", "NEXT LEVEL", new Vector2(0, 0), 
+            new Color(1f, 0.7f, 0.2f), Color.white, new Vector2(320, 80));
+        var winNextBtnRect = _winNextBtn.GetComponent<RectTransform>();
+        winNextBtnRect.anchorMin = new Vector2(0.5f, 0.5f);
+        winNextBtnRect.anchorMax = new Vector2(0.5f, 0.5f);
+        winNextBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        winNextBtnRect.anchoredPosition = new Vector2(0, -50);
+        _winNextBtn.onClick.AddListener(NextLevel);
+        
+        // Кнопка Menu (ниже кнопки Next Level)
+        var menuBtn = CreateButton(_winPanel.transform, "MenuBtn", "MENU", new Vector2(0, 0), 
+            new Color(0.95f, 0.95f, 0.95f), new Color(0.2f, 0.2f, 0.2f), new Vector2(320, 80));
+        var menuBtnRect = menuBtn.GetComponent<RectTransform>();
+        menuBtnRect.anchorMin = new Vector2(0.5f, 0.5f);
+        menuBtnRect.anchorMax = new Vector2(0.5f, 0.5f);
+        menuBtnRect.pivot = new Vector2(0.5f, 0.5f);
+        menuBtnRect.anchoredPosition = new Vector2(0, -150);
+        menuBtn.onClick.AddListener(ShowMenu);
     }
 
-    private GameObject CreatePanel(string name, Transform parent, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size)
+    private void ShowMenu()
+    {
+        _currentState = GameState.Menu;
+        _mainMenuPanel.SetActive(true);
+        _rulesPanel.SetActive(false);
+        _levelSelectPanel.SetActive(false);
+        _gamePanel.SetActive(false);
+        _winPanel.SetActive(false);
+        HidePieces(true);
+    }
+
+    private void ShowRules()
+    {
+        _currentState = GameState.Rules;
+        _mainMenuPanel.SetActive(false);
+        _rulesPanel.SetActive(true);
+        _levelSelectPanel.SetActive(false);
+        _gamePanel.SetActive(false);
+        _winPanel.SetActive(false);
+        HidePieces(true);
+    }
+
+    private void ShowLevelSelect()
+    {
+        _currentState = GameState.LevelSelect;
+        _mainMenuPanel.SetActive(false);
+        _rulesPanel.SetActive(false);
+        _levelSelectPanel.SetActive(true);
+        _gamePanel.SetActive(false);
+        _winPanel.SetActive(false);
+        HidePieces(true);
+    }
+
+    private void ShowGame()
+    {
+        _currentState = GameState.Game;
+        _mainMenuPanel.SetActive(false);
+        _rulesPanel.SetActive(false);
+        _levelSelectPanel.SetActive(false);
+        _gamePanel.SetActive(true);
+        _winPanel.SetActive(false);
+        HidePieces(false);
+    }
+
+    private void ShowWin()
+    {
+        _currentState = GameState.Win;
+        _mainMenuPanel.SetActive(false);
+        _rulesPanel.SetActive(false);
+        _levelSelectPanel.SetActive(false);
+        _gamePanel.SetActive(false);
+        _winPanel.SetActive(true);
+        
+        // Показываем время прохождения
+        var level = _levels[_currentLevel];
+        float timeSpent = level.timeLimitSeconds > 0 ? (level.timeLimitSeconds - _timeLeft) : 0;
+        int minutes = Mathf.FloorToInt(timeSpent / 60);
+        int seconds = Mathf.CeilToInt(timeSpent % 60);
+        
+        if (level.timeLimitSeconds > 0)
+            _winTimeText.text = $"Time: {minutes:00}:{seconds:00}";
+        else
+            _winTimeText.text = $"Moves: {_moveCount}";
+        
+        // Показываем/скрываем кнопку Next Level в зависимости от наличия следующего уровня
+        if (_winNextBtn != null)
+        {
+            _winNextBtn.gameObject.SetActive(_currentLevel < _levels.Length - 1);
+        }
+    }
+
+    private void HidePieces(bool hide)
+    {
+        foreach (var piece in _allPieces)
+        {
+            if (piece != null) piece.gameObject.SetActive(!hide);
+        }
+        foreach (var col in _columns)
+        {
+            if (col.GameObject != null) col.GameObject.SetActive(!hide);
+        }
+        // Rods are children of columns now? No, they are siblings in CreateBoard.
+        // Actually CreateBoard parents everything to transform (GameManager).
+        // Let's just toggle visibility of board elements.
+        // Actually board elements should only be visible in Game.
+        
+        // Better: Clear board when not in game? No, better just hide.
+        // I will just iterate over all children of GameManager and hide them if they start with "Column" or "Piece"
+        foreach (Transform child in transform)
+        {
+            if (child.name.StartsWith("Column") || child.name.StartsWith("Vessel") || child.name.StartsWith("Piece") || child.name.StartsWith("DropZone"))
+            {
+                child.gameObject.SetActive(!hide);
+            }
+        }
+    }
+
+    private GameObject CreatePanel(string name, Transform parent, bool addBackground = false)
     {
         var go = new GameObject(name);
         go.transform.SetParent(parent, false);
-        
+        go.transform.localScale = Vector3.one;
         var rect = go.AddComponent<RectTransform>();
-        rect.anchorMin = anchor;
-        rect.anchorMax = anchor;
-        rect.pivot = pivot;
-        rect.anchoredPosition = pos;
-        rect.sizeDelta = size;
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
         
-        var img = go.AddComponent<Image>();
-        img.color = new Color(0, 0, 0, 0.5f);
+        if (addBackground)
+        {
+            var img = go.AddComponent<Image>();
+            img.color = Color.white;
+        }
         
         return go;
     }
 
-    private Text CreateLabel(Transform parent, string name, Vector2 anchor, Vector2 pos, string text, int fontSize, TextAnchor alignment)
+    private Text CreateText(Transform parent, string name, string content, int fontSize, Vector2 pos, Color color, TextAnchor alignment = TextAnchor.MiddleCenter)
     {
         var go = new GameObject(name);
         go.transform.SetParent(parent, false);
-
+        go.transform.localScale = Vector3.one;
         var rect = go.AddComponent<RectTransform>();
-        rect.anchorMin = anchor;
-        rect.anchorMax = anchor;
-        rect.pivot = anchor;
         rect.anchoredPosition = pos;
-        rect.sizeDelta = new Vector2(300, 50);
-
-        var label = go.AddComponent<Text>();
-        label.text = text;
-        label.fontSize = fontSize;
-        label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        label.alignment = alignment;
-        label.color = Color.white;
-        label.horizontalOverflow = HorizontalWrapMode.Overflow;
-
-        return label;
+        rect.sizeDelta = new Vector2(600, 100);
+        
+        var text = go.AddComponent<Text>();
+        text.raycastTarget = false;
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (text.font == null) text.font = Font.CreateDynamicFontFromOSFont("Arial", fontSize);
+        text.text = content;
+        text.fontSize = fontSize;
+        text.color = color;
+        text.alignment = alignment;
+        text.fontStyle = FontStyle.Normal;
+        
+        return text;
     }
 
-    private Button CreateButton(Transform parent, string name, Vector2 anchor, Vector2 pos, Vector2 size, string text)
+    private Image CreateImage(Transform parent, string name, Vector2 size, Vector2 pos, Color color)
     {
         var go = new GameObject(name);
         go.transform.SetParent(parent, false);
-
+        go.transform.localScale = Vector3.one; // Явно задаем масштаб
         var rect = go.AddComponent<RectTransform>();
-        rect.anchorMin = anchor;
-        rect.anchorMax = anchor;
-        rect.pivot = new Vector2(0.5f, 0.5f);
         rect.anchoredPosition = pos;
         rect.sizeDelta = size;
-
+        
         var img = go.AddComponent<Image>();
-        img.color = new Color(0.2f, 0.5f, 0.8f);
+        img.color = color;
+        return img;
+    }
 
+    private Button CreateButton(Transform parent, string name, string text, Vector2 pos, Color bgColor, Color textColor, Vector2? size = null)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        go.transform.localScale = Vector3.one;
+        var rect = go.AddComponent<RectTransform>();
+        rect.anchoredPosition = pos;
+        rect.sizeDelta = size ?? new Vector2(280, 70);
+        
+        var img = go.AddComponent<Image>();
+        img.color = bgColor;
+        
         var btn = go.AddComponent<Button>();
         btn.targetGraphic = img;
-
-        var labelGo = new GameObject("Label");
-        labelGo.transform.SetParent(go.transform, false);
         
-        var labelRect = labelGo.AddComponent<RectTransform>();
-        labelRect.anchorMin = Vector2.zero;
-        labelRect.anchorMax = Vector2.one;
-        labelRect.offsetMin = Vector2.zero;
-        labelRect.offsetMax = Vector2.zero;
-
-        var label = labelGo.AddComponent<Text>();
-        label.text = text;
-        label.fontSize = 22;
-        label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        label.alignment = TextAnchor.MiddleCenter;
-        label.color = Color.white;
-
+        // Настройка цветов кнопки для hover/pressed состояний
+        var colors = btn.colors;
+        colors.highlightedColor = new Color(bgColor.r * 0.9f, bgColor.g * 0.9f, bgColor.b * 0.9f);
+        colors.pressedColor = new Color(bgColor.r * 0.8f, bgColor.g * 0.8f, bgColor.b * 0.8f);
+        colors.selectedColor = bgColor;
+        colors.disabledColor = new Color(bgColor.r * 0.5f, bgColor.g * 0.5f, bgColor.b * 0.5f);
+        btn.colors = colors;
+        
+        CreateText(go.transform, "Text", text, 28, Vector2.zero, textColor);
+        
         return btn;
+    }
+
+    private int GetMaxOpenLevel()
+    {
+        return 10;
     }
 
     private void StartLevel(int levelIndex)
@@ -380,10 +756,8 @@ public class GameManager : MonoBehaviour
         _currentLevel = Mathf.Clamp(levelIndex, 0, _levels.Length - 1);
         var level = _levels[_currentLevel];
 
-        // Сброс перетаскивания
         _draggedPiece = null;
 
-        // Очистка фишек
         foreach (var piece in _allPieces)
         {
             if (piece != null)
@@ -394,34 +768,25 @@ public class GameManager : MonoBehaviour
         foreach (var col in _columns)
             col.Pieces.Clear();
 
-        // Сброс состояния
         _timeLeft = level.timeLimitSeconds;
         _moveCount = 0;
         _isPlaying = true;
-        _messageText.text = "";
-        _nextBtn.interactable = false;
 
-        // Создание фишек (снизу вверх, от большой к маленькой)
         int count = level.pieceCount;
         for (int i = count; i >= 1; i--)
         {
             CreatePiece(i, count);
         }
 
+        ShowGame();
         UpdateUI();
     }
 
     private void CreatePiece(int size, int maxSize)
     {
-        // Размер фишки зависит от её номера
-        // size=1 (самая маленькая, верхняя) должна быть minWidth
-        // size=maxSize (самая большая, нижняя) должна быть maxWidth
         float minWidth = 0.8f;
         float maxWidth = 2.5f;
         
-        // Инвертируем: большие номера -> большие размеры
-        // size=1 → t=0 → minWidth (маленькая)
-        // size=maxSize → t=1 → maxWidth (большая)
         float t = maxSize > 1 ? (float)(size - 1) / (maxSize - 1) : 0f;
         float width = Mathf.Lerp(minWidth, maxWidth, t);
 
@@ -431,19 +796,50 @@ public class GameManager : MonoBehaviour
         var piece = go.AddComponent<Piece>();
         piece.Initialize(size, this);
 
-        // Создаём спрайт с реальным размером фишки (без масштабирования transform)
-        // Это гарантирует, что коллайдер точно соответствует визуальному размеру
         var renderer = go.GetComponent<SpriteRenderer>();
         renderer.sprite = CreateSprite(width, pieceHeight);
-        renderer.color = piecePalette[(size - 1) % piecePalette.Length];
+        renderer.color = new Color(0.4f, 0.8f, 0.4f);
         renderer.sortingOrder = 10 + size;
 
-        // НЕ масштабируем transform - спрайт уже правильного размера
         go.transform.localScale = Vector3.one;
 
-        // Размер коллайдера задаём точно в реальных единицах (соответствует спрайту)
         var collider = go.GetComponent<BoxCollider2D>();
         collider.size = new Vector2(width, pieceHeight);
+
+        var canvasGo = new GameObject("NumberCanvas");
+        canvasGo.transform.SetParent(go.transform);
+        canvasGo.transform.localPosition = Vector3.zero;
+        canvasGo.transform.localScale = new Vector3(0.005f, 0.005f, 1f); // Уменьшаем масштаб канваса
+        
+        var canvas = canvasGo.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.WorldSpace;
+        canvas.worldCamera = _camera;
+        canvas.sortingLayerName = "Default";
+        canvas.sortingOrder = 100 + size;
+
+        var rect = canvasGo.GetComponent<RectTransform>();
+        // Увеличиваем размер канваса в пикселях, чтобы компенсировать малый масштаб
+        // scale 0.005 -> 200 пикселей на 1 юнит
+        rect.sizeDelta = new Vector2(width * 200, pieceHeight * 200);
+
+        var textGo = new GameObject("NumberText");
+        textGo.transform.SetParent(canvasGo.transform);
+        textGo.transform.localPosition = Vector3.zero;
+        textGo.transform.localScale = Vector3.one; // Важно! Сбрасываем масштаб текста
+        
+        var textRect = textGo.AddComponent<RectTransform>();
+        textRect.anchorMin = Vector2.zero;
+        textRect.anchorMax = Vector2.one;
+        textRect.offsetMin = Vector2.zero;
+        textRect.offsetMax = Vector2.zero;
+
+        var text = textGo.AddComponent<Text>();
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (text.font == null) text.font = Font.CreateDynamicFontFromOSFont("Arial", 50); // Увеличиваем шрифт для четкости
+        text.text = size.ToString();
+        text.fontSize = 80; // Шрифт стал больше, так как канвас стал "больше" в пикселях
+        text.alignment = TextAnchor.MiddleCenter;
+        text.color = Color.black;
 
         _allPieces.Add(piece);
         PlacePieceOnColumn(piece, 0);
@@ -451,8 +847,6 @@ public class GameManager : MonoBehaviour
 
     private Sprite CreateSprite(float width, float height)
     {
-        // Создаём текстуру с правильным соотношением сторон
-        // Используем достаточно большое разрешение для качества
         int texWidth = Mathf.Max(8, Mathf.RoundToInt(64 * (width / height)));
         int texHeight = 64;
         
@@ -464,8 +858,6 @@ public class GameManager : MonoBehaviour
         tex.Apply();
         tex.filterMode = FilterMode.Bilinear;
         
-        // ppu рассчитываем по высоте, чтобы высота была правильной
-        // ширина автоматически будет правильной благодаря соотношению сторон текстуры
         float ppu = texHeight / height;
         return Sprite.Create(tex, new Rect(0, 0, texWidth, texHeight), new Vector2(0.5f, 0.5f), ppu);
     }
@@ -477,13 +869,13 @@ public class GameManager : MonoBehaviour
         piece.CurrentColumn = columnIndex;
 
         int stackIndex = col.Pieces.Count - 1;
-        float y = baseY + stackIndex * pieceSpacing;
+        float y = baseY + pieceHeight / 2f + stackIndex * pieceSpacing;
         piece.transform.position = new Vector3(col.X, y, 0);
     }
 
     public bool CanPickUp(Piece piece)
     {
-        if (!_isPlaying) return false;
+        if (!_isPlaying || _currentState != GameState.Game) return false;
 
         var col = _columns[piece.CurrentColumn];
         return col.Pieces.Count > 0 && col.Pieces.Peek() == piece;
@@ -496,10 +888,8 @@ public class GameManager : MonoBehaviour
 
         if (CanPlaceOn(piece, targetCol))
         {
-            // Убираем из старой колонки
             _columns[originCol].Pieces.Pop();
             
-            // Добавляем в новую
             var col = _columns[targetCol];
             col.Pieces.Push(piece);
             piece.CurrentColumn = targetCol;
@@ -517,7 +907,6 @@ public class GameManager : MonoBehaviour
         }
         else
         {
-            // Возврат на место
             var col = _columns[originCol];
             int stackIndex = col.Pieces.Count - 1;
             float y = baseY + stackIndex * pieceSpacing;
@@ -553,14 +942,11 @@ public class GameManager : MonoBehaviour
 
     private void CheckWin()
     {
-        // Победа если все фишки на последней колонке
         var lastCol = _columns[columnsCount - 1];
         if (lastCol.Pieces.Count == _allPieces.Count)
         {
             _isPlaying = false;
-            _messageText.text = "ПОБЕДА!";
-            _messageText.color = Color.green;
-            _nextBtn.interactable = _currentLevel < _levels.Length - 1;
+            ShowWin();
         }
     }
 
@@ -576,25 +962,34 @@ public class GameManager : MonoBehaviour
     private void GameOver(string reason)
     {
         _isPlaying = false;
-        _messageText.text = reason;
-        _messageText.color = Color.red;
+        // На макете нет экрана проигрыша, поэтому просто перезапускаем уровень
+        Debug.Log($"Game Over: {reason}");
+        RestartLevel();
     }
 
     private void UpdateUI()
     {
+        if (_currentState != GameState.Game) return;
+
         var level = _levels[_currentLevel];
         
-        _levelText.text = $"Уровень: {_currentLevel + 1}/{_levels.Length}";
-        
+        // Обновление таймера
         if (level.timeLimitSeconds > 0)
-            _timerText.text = $"Время: {Mathf.CeilToInt(_timeLeft)}с";
+        {
+            int minutes = Mathf.FloorToInt(_timeLeft / 60);
+            int seconds = Mathf.CeilToInt(_timeLeft % 60);
+            _timerText.text = $"Time: {minutes:00}:{seconds:00}";
+        }
         else
-            _timerText.text = "Время: ∞";
-
-        if (level.moveLimit > 0)
-            _movesText.text = $"Ходы: {_moveCount}/{level.moveLimit}";
-        else
-            _movesText.text = $"Ходы: {_moveCount}";
+        {
+            _timerText.text = "Time: ∞";
+        }
+        
+        // Обновление счетчика ходов
+        if (_movesText != null)
+        {
+            _movesText.text = $"Moves: {_moveCount}";
+        }
     }
 
     public void RestartLevel()
@@ -606,6 +1001,8 @@ public class GameManager : MonoBehaviour
     {
         if (_currentLevel < _levels.Length - 1)
             StartLevel(_currentLevel + 1);
+        else
+            ShowLevelSelect();
     }
 
     private class Column
