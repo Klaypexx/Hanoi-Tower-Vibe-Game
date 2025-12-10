@@ -126,11 +126,47 @@ public class GameManager : MonoBehaviour
 
     private Piece FindPieceAtPosition(Vector3 worldPos)
     {
-        foreach (var piece in _allPieces)
+        // Сначала проверяем только верхние фишки каждой колонки (только их можно взять)
+        // Это более эффективно и избегает проблем с перекрытием коллайдеров
+        // Используем bounds вместо OverlapPoint для правильной работы с масштабированными коллайдерами
+        Piece bestMatch = null;
+        float highestY = float.MinValue;
+        
+        foreach (var col in _columns)
+        {
+            if (col.Pieces.Count > 0)
+            {
+                Piece topPiece = col.Pieces.Peek();
+                if (topPiece != null && topPiece.Collider != null)
+                {
+                    // Проверяем через bounds, который учитывает масштабирование
+                    Bounds bounds = topPiece.Collider.bounds;
+                    if (bounds.Contains(worldPos))
+                    {
+                        // Если несколько фишек содержат точку, выбираем самую верхнюю (по Y)
+                        if (topPiece.transform.position.y > highestY)
+                        {
+                            highestY = topPiece.transform.position.y;
+                            bestMatch = topPiece;
+                        }
+                    }
+                }
+            }
+        }
+        
+        if (bestMatch != null)
+            return bestMatch;
+        
+        // Если не нашли среди верхних, проверяем все остальные (на случай бага)
+        var sortedPieces = new List<Piece>(_allPieces);
+        sortedPieces.Sort((a, b) => b.transform.position.y.CompareTo(a.transform.position.y));
+        
+        foreach (var piece in sortedPieces)
         {
             if (piece != null && piece.Collider != null)
             {
-                if (piece.Collider.OverlapPoint(worldPos))
+                Bounds bounds = piece.Collider.bounds;
+                if (bounds.Contains(worldPos))
                 {
                     return piece;
                 }
@@ -378,9 +414,16 @@ public class GameManager : MonoBehaviour
     private void CreatePiece(int size, int maxSize)
     {
         // Размер фишки зависит от её номера
-        float minWidth = 1.2f;
-        float maxWidth = 2.8f;
-        float width = Mathf.Lerp(minWidth, maxWidth, (float)(size - 1) / Mathf.Max(1, maxSize - 1));
+        // size=1 (самая маленькая, верхняя) должна быть minWidth
+        // size=maxSize (самая большая, нижняя) должна быть maxWidth
+        float minWidth = 0.8f;
+        float maxWidth = 2.5f;
+        
+        // Инвертируем: большие номера -> большие размеры
+        // size=1 → t=0 → minWidth (маленькая)
+        // size=maxSize → t=1 → maxWidth (большая)
+        float t = maxSize > 1 ? (float)(size - 1) / (maxSize - 1) : 0f;
+        float width = Mathf.Lerp(minWidth, maxWidth, t);
 
         var go = new GameObject($"Piece_{size}");
         go.transform.SetParent(transform);
@@ -388,11 +431,17 @@ public class GameManager : MonoBehaviour
         var piece = go.AddComponent<Piece>();
         piece.Initialize(size, this);
 
+        // Создаём спрайт с реальным размером фишки (без масштабирования transform)
+        // Это гарантирует, что коллайдер точно соответствует визуальному размеру
         var renderer = go.GetComponent<SpriteRenderer>();
         renderer.sprite = CreateSprite(width, pieceHeight);
         renderer.color = piecePalette[(size - 1) % piecePalette.Length];
         renderer.sortingOrder = 10 + size;
 
+        // НЕ масштабируем transform - спрайт уже правильного размера
+        go.transform.localScale = Vector3.one;
+
+        // Размер коллайдера задаём точно в реальных единицах (соответствует спрайту)
         var collider = go.GetComponent<BoxCollider2D>();
         collider.size = new Vector2(width, pieceHeight);
 
@@ -402,16 +451,21 @@ public class GameManager : MonoBehaviour
 
     private Sprite CreateSprite(float width, float height)
     {
-        int texWidth = 8;
-        int texHeight = 8;
+        // Создаём текстуру с правильным соотношением сторон
+        // Используем достаточно большое разрешение для качества
+        int texWidth = Mathf.Max(8, Mathf.RoundToInt(64 * (width / height)));
+        int texHeight = 64;
+        
         var tex = new Texture2D(texWidth, texHeight);
         var pixels = new Color[texWidth * texHeight];
         for (int i = 0; i < pixels.Length; i++)
             pixels[i] = Color.white;
         tex.SetPixels(pixels);
         tex.Apply();
-        tex.filterMode = FilterMode.Point;
+        tex.filterMode = FilterMode.Bilinear;
         
+        // ppu рассчитываем по высоте, чтобы высота была правильной
+        // ширина автоматически будет правильной благодаря соотношению сторон текстуры
         float ppu = texHeight / height;
         return Sprite.Create(tex, new Rect(0, 0, texWidth, texHeight), new Vector2(0.5f, 0.5f), ppu);
     }
